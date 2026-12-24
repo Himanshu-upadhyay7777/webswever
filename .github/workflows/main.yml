@@ -1,1 +1,49 @@
 
+name: Deploy to EC2
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # allows manual runs from the Actions tab
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-ec2
+  cancel-in-progress: false
+
+env:
+  # Apache, or nginx on Ubuntu: /var/www/html
+  # nginx on Amazon Linux:      /usr/share/nginx/html
+  WEB_ROOT: /var/www/html
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v5
+
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          (umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key)
+
+      - name: Deploy index.html
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          SSH_OPTS=(-i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15)
+          TMP_FILE="/tmp/index-${GITHUB_RUN_ID}.html"
+
+          # Upload to /tmp first, because the web root is usually owned by root
+          scp "${SSH_OPTS[@]}" index.html "$EC2_USER@$EC2_HOST:$TMP_FILE"
+          ssh "${SSH_OPTS[@]}" "$EC2_USER@$EC2_HOST" \
+            "sudo install -m 644 '$TMP_FILE' '$WEB_ROOT/index.html' && rm -f '$TMP_FILE'"
